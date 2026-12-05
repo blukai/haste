@@ -1,6 +1,6 @@
 use crate::fielddecoder::{FieldDecoder, FieldDecoderConstructionError};
 use crate::flattenedserializers::FlattenedSerializerField;
-use crate::vartype::{self, Expr, Lit};
+use crate::vartype;
 
 #[derive(thiserror::Error, Debug)]
 pub enum FieldMetadataError {
@@ -11,7 +11,7 @@ pub enum FieldMetadataError {
     #[error("unknown array length ident: {0}")]
     UnknownArrayLengthIdent(String),
     #[error("invalid array length num: {0}")]
-    InvalidArrayLengthNum(i64),
+    InvalidArrayLengthInt(i64),
     #[error("given template had to have args: {0}")]
     UnexpectedlyEmptyTemplate(String),
 }
@@ -184,13 +184,15 @@ fn visit_ident(
 
 #[inline]
 fn visit_template(
-    expr: Expr,
-    args: &[Expr],
+    expr: vartype::Expr,
+    args: &[vartype::Expr],
+    var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let Expr::Ident(ident) = expr else {
+    let vartype::ExprKind::Ident = expr.kind else {
         unreachable!();
     };
+    let ident = &var_type[expr.span.to_index_range()];
 
     if matches!(
         ident,
@@ -214,7 +216,7 @@ fn visit_template(
             ));
         };
 
-        return visit_any(arg.clone(), field).map(|field_metadata| FieldMetadata {
+        return visit_any(arg.clone(), var_type, field).map(|field_metadata| FieldMetadata {
             special_descriptor: Some(FieldSpecialDescriptor::DynamicArray {
                 decoder: field_metadata.decoder,
             }),
@@ -227,11 +229,13 @@ fn visit_template(
 
 #[inline]
 fn visit_array(
-    expr: Expr,
-    len: Expr,
+    expr: vartype::Expr,
+    len: vartype::Expr,
+    var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    if let Expr::Ident(ident) = expr {
+    if let vartype::ExprKind::Ident = expr.kind {
+        let ident = &var_type[expr.span.to_index_range()];
         if ident == "char" {
             return Ok(FieldMetadata {
                 special_descriptor: None,
@@ -240,24 +244,27 @@ fn visit_array(
         }
     }
 
-    let length = match len {
-        Expr::Ident(ident) => match ident {
-            // NOTE: it seems like this was changed from array to vec, see
-            // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
-            // TODO: test ability draft game
-            "MAX_ABILITY_DRAFT_ABILITIES" => Ok(48),
-            "DOTA_ABILITY_DRAFT_HEROES_PER_GAME" => Ok(10),
-            _ => Err(FieldMetadataError::UnknownArrayLengthIdent(
-                ident.to_owned(),
-            )),
-        },
-        Expr::Lit(Lit::Num(num)) => {
-            usize::try_from(num).map_err(|_| FieldMetadataError::InvalidArrayLengthNum(num))
+    let length = match len.kind {
+        vartype::ExprKind::Ident => {
+            let ident = &var_type[expr.span.to_index_range()];
+            match ident {
+                // NOTE: it seems like this was changed from array to vec, see
+                // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
+                // TODO: test ability draft game
+                "MAX_ABILITY_DRAFT_ABILITIES" => Ok(48),
+                "DOTA_ABILITY_DRAFT_HEROES_PER_GAME" => Ok(10),
+                _ => Err(FieldMetadataError::UnknownArrayLengthIdent(
+                    ident.to_owned(),
+                )),
+            }
+        }
+        vartype::ExprKind::LitInt(int) => {
+            usize::try_from(int).map_err(|_| FieldMetadataError::InvalidArrayLengthInt(int))
         }
         _ => unreachable!(),
     }?;
 
-    visit_any(expr, field).map(|field_metadata| FieldMetadata {
+    visit_any(expr, var_type, field).map(|field_metadata| FieldMetadata {
         special_descriptor: Some(FieldSpecialDescriptor::FixedArray { length }),
         decoder: field_metadata.decoder,
     })
@@ -273,7 +280,7 @@ fn visit_pointer() -> Result<FieldMetadata, FieldMetadataError> {
 
 #[inline]
 fn visit_path(
-    segments: &[Expr<'_>],
+    segments: &[vartype::Expr],
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
     match segments {
@@ -286,23 +293,29 @@ fn visit_path(
 
 #[inline]
 fn visit_any(
-    expr: Expr,
+    expr: vartype::Expr,
+    var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    match expr {
-        Expr::Ident(ident) => visit_ident(ident, field),
-        Expr::Lit(_) => unreachable!(),
-        Expr::Template { expr, args } => visit_template(*expr, &*args, field),
-        Expr::Array { expr, len } => visit_array(*expr, *len, field),
-        Expr::Pointer(_) => visit_pointer(),
-        Expr::Path(segments) => visit_path(&segments, field),
+    match expr.kind {
+        vartype::ExprKind::Ident => {
+            let ident = &var_type[expr.span.to_index_range()];
+            visit_ident(ident, field)
+        }
+        vartype::ExprKind::LitInt(_) => unreachable!(),
+        vartype::ExprKind::Template { expr, args } => {
+            visit_template(*expr, &*args, var_type, field)
+        }
+        vartype::ExprKind::Array { expr, len } => visit_array(*expr, *len, var_type, field),
+        vartype::ExprKind::Pointer(_) => visit_pointer(),
+        vartype::ExprKind::Path(segments) => visit_path(&segments, field),
     }
 }
 
 pub(crate) fn get_field_metadata(
     field: &FlattenedSerializerField,
-    var_type: &String,
+    var_type: &str,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let expr = vartype::parse(var_type.as_str())?;
-    visit_any(expr, field)
+    let expr = vartype::parse(var_type)?;
+    visit_any(expr, var_type, field)
 }

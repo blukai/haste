@@ -3,5 +3,5 @@
 mod parser;
 mod tokenizer;
 
-pub use parser::{Expr, Lit, ParserError, parse};
-pub use tokenizer::{Token, TokenError, TokenKind, Tokenizer};
+pub use parser::{Expr, ExprKind, ParserError, parse};
+pub use tokenizer::{Span, Token, TokenError, TokenKind, Tokenizer};
