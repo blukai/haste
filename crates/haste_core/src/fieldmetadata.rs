@@ -184,15 +184,15 @@ fn visit_ident(
 
 #[inline]
 fn visit_template(
-    expr: vartype::Expr,
-    args: &[vartype::Expr],
+    item: vartype::Item,
+    args: &[vartype::Item],
     var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let vartype::ExprKind::Ident = expr.kind else {
+    let vartype::ItemKind::Ident = item.kind else {
         unreachable!();
     };
-    let ident = &var_type[expr.span.to_index_range()];
+    let ident = &var_type[item.span.to_index_range()];
 
     if matches!(
         ident,
@@ -229,13 +229,13 @@ fn visit_template(
 
 #[inline]
 fn visit_array(
-    expr: vartype::Expr,
-    len: vartype::Expr,
+    item: vartype::Item,
+    len: vartype::Item,
     var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    if let vartype::ExprKind::Ident = expr.kind {
-        let ident = &var_type[expr.span.to_index_range()];
+    if let vartype::ItemKind::Ident = item.kind {
+        let ident = &var_type[item.span.to_index_range()];
         if ident == "char" {
             return Ok(FieldMetadata {
                 special_descriptor: None,
@@ -245,8 +245,8 @@ fn visit_array(
     }
 
     let length = match len.kind {
-        vartype::ExprKind::Ident => {
-            let ident = &var_type[expr.span.to_index_range()];
+        vartype::ItemKind::Ident => {
+            let ident = &var_type[item.span.to_index_range()];
             match ident {
                 // NOTE: it seems like this was changed from array to vec, see
                 // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
@@ -258,13 +258,13 @@ fn visit_array(
                 )),
             }
         }
-        vartype::ExprKind::LitInt(int) => {
+        vartype::ItemKind::LitInt(int) => {
             usize::try_from(int).map_err(|_| FieldMetadataError::InvalidArrayLengthInt(int))
         }
         _ => unreachable!(),
     }?;
 
-    visit_any(expr, var_type, field).map(|field_metadata| FieldMetadata {
+    visit_any(item, var_type, field).map(|field_metadata| FieldMetadata {
         special_descriptor: Some(FieldSpecialDescriptor::FixedArray { length }),
         decoder: field_metadata.decoder,
     })
@@ -280,7 +280,7 @@ fn visit_pointer() -> Result<FieldMetadata, FieldMetadataError> {
 
 #[inline]
 fn visit_path(
-    segments: &[vartype::Expr],
+    segments: &[vartype::Item],
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
     match segments {
@@ -293,22 +293,22 @@ fn visit_path(
 
 #[inline]
 fn visit_any(
-    expr: vartype::Expr,
+    item: vartype::Item,
     var_type: &str,
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    match expr.kind {
-        vartype::ExprKind::Ident => {
-            let ident = &var_type[expr.span.to_index_range()];
+    match item.kind {
+        vartype::ItemKind::Ident => {
+            let ident = &var_type[item.span.to_index_range()];
             visit_ident(ident, field)
         }
-        vartype::ExprKind::LitInt(_) => unreachable!(),
-        vartype::ExprKind::Template { expr, args } => {
-            visit_template(*expr, &*args, var_type, field)
+        vartype::ItemKind::LitInt(_) => unreachable!(),
+        vartype::ItemKind::Template { base, args } => {
+            visit_template(*base, &*args, var_type, field)
         }
-        vartype::ExprKind::Array { expr, len } => visit_array(*expr, *len, var_type, field),
-        vartype::ExprKind::Pointer(_) => visit_pointer(),
-        vartype::ExprKind::Path(segments) => visit_path(&segments, field),
+        vartype::ItemKind::Array { base, len } => visit_array(*base, *len, var_type, field),
+        vartype::ItemKind::Pointer(_) => visit_pointer(),
+        vartype::ItemKind::Path(segments) => visit_path(&segments, field),
     }
 }
 
@@ -316,6 +316,6 @@ pub(crate) fn get_field_metadata(
     field: &FlattenedSerializerField,
     var_type: &str,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let expr = vartype::parse(var_type)?;
-    visit_any(expr, var_type, field)
+    let item = vartype::parse(var_type)?;
+    visit_any(item, var_type, field)
 }
