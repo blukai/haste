@@ -1,11 +1,7 @@
 //! overengineered piece of crap.
 
-mod error;
 mod parser;
-mod span;
 mod tokenizer;
 
-pub use error::Error;
-pub use parser::{parse, Expr, Lit};
-pub use span::Span;
-pub use tokenizer::{Token, TokenKind, Tokenizer};
+pub use parser::{Expr, Lit, ParserError, parse};
+pub use tokenizer::{Token, TokenError, TokenKind, Tokenizer};

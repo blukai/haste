@@ -5,7 +5,7 @@ use crate::vartype::{self, Expr, Lit};
 #[derive(thiserror::Error, Debug)]
 pub enum FieldMetadataError {
     #[error(transparent)]
-    VarTypeParseError(#[from] vartype::Error),
+    VarTypeParserError(#[from] vartype::ParserError),
     #[error(transparent)]
     FieldDecoderConstructionError(#[from] FieldDecoderConstructionError),
     #[error("unknown array length ident: {0}")]
