@@ -6,4 +6,6 @@ pub enum Error {
     UnexpectedEof,
     #[error("unexpected token at {0}")]
     UnexpectedToken(u16),
+    #[error("bad num at {0}")]
+    BadNum(u16),
 }

@@ -10,6 +10,10 @@ pub enum FieldMetadataError {
     FieldDecoderConstructionError(#[from] FieldDecoderConstructionError),
     #[error("unknown array length ident: {0}")]
     UnknownArrayLengthIdent(String),
+    #[error("invalid array length num: {0}")]
+    InvalidArrayLengthNum(i64),
+    #[error("given template had to have args: {0}")]
+    UnexpectedlyEmptyTemplate(String),
 }
 
 // NOTE: Clone is derived because FlattenedSerializerField needs to be clonable.
@@ -181,7 +185,7 @@ fn visit_ident(
 #[inline]
 fn visit_template(
     expr: Expr,
-    arg: Expr,
+    args: &[Expr],
     field: &FlattenedSerializerField,
 ) -> Result<FieldMetadata, FieldMetadataError> {
     let Expr::Ident(ident) = expr else {
@@ -199,7 +203,18 @@ fn visit_template(
             });
         }
 
-        return visit_any(arg, field).map(|field_metadata| FieldMetadata {
+        // NOTE: there are templats like
+        //   CNetworkUtlVectorBase< CNetworkUtlVectorBase< EEvent, NetworkVar_m_vecActiveEvents , -1, int > >
+        //   we don't seem to care about rest args but first.
+        //
+        //   see see https://github.com/blukai/haste/issues/15.
+        let [arg, ..] = args else {
+            return Err(FieldMetadataError::UnexpectedlyEmptyTemplate(
+                ident.to_string(),
+            ));
+        };
+
+        return visit_any(arg.clone(), field).map(|field_metadata| FieldMetadata {
             special_descriptor: Some(FieldSpecialDescriptor::DynamicArray {
                 decoder: field_metadata.decoder,
             }),
@@ -236,7 +251,9 @@ fn visit_array(
                 ident.to_owned(),
             )),
         },
-        Expr::Lit(Lit::Num(length)) => Ok(length),
+        Expr::Lit(Lit::Num(num)) => {
+            usize::try_from(num).map_err(|_| FieldMetadataError::InvalidArrayLengthNum(num))
+        }
         _ => unreachable!(),
     }?;
 
@@ -275,7 +292,7 @@ fn visit_any(
     match expr {
         Expr::Ident(ident) => visit_ident(ident, field),
         Expr::Lit(_) => unreachable!(),
-        Expr::Template { expr, arg } => visit_template(*expr, *arg, field),
+        Expr::Template { expr, args } => visit_template(*expr, &*args, field),
         Expr::Array { expr, len } => visit_array(*expr, *len, field),
         Expr::Pointer(_) => visit_pointer(),
         Expr::Path(segments) => visit_path(&segments, field),

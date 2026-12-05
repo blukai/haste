@@ -3,7 +3,7 @@ use crate::{Error, Token, TokenKind, Tokenizer};
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Lit<'a> {
     Str(&'a str),
-    Num(usize),
+    Num(i64),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -13,7 +13,7 @@ pub enum Expr<'a> {
     Pointer(Box<Expr<'a>>),
     Template {
         expr: Box<Expr<'a>>,
-        arg: Box<Expr<'a>>,
+        args: Box<[Expr<'a>]>,
     },
     Array {
         expr: Box<Expr<'a>>,
@@ -57,14 +57,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_path(&mut self) -> Result<Expr<'a>, Error> {
+    fn parse_path(&mut self, init_token: Token<'a>) -> Result<Expr<'a>, Error> {
         let segment = {
-            let token = self.expect_token(|k| matches!(k, TokenKind::Ident(_)))?;
-            let TokenKind::Ident(ident) = token.kind else {
+            let TokenKind::Ident(ident) = init_token.kind else {
                 unreachable!();
             };
             Expr::Ident(ident)
         };
+        // TODO: don't return a single segment kind of thing; always return a path kind of thing.
         match self.next_token()? {
             Some(Token {
                 kind: TokenKind::ColonColon,
@@ -106,56 +106,97 @@ impl<'a> Parser<'a> {
         Ok(Expr::Path(segments.into_boxed_slice()))
     }
 
-    fn parse(&mut self) -> Result<Expr<'a>, Error> {
-        let mut expr = self.parse_path()?;
+    fn parse_args(&mut self, terminating_token_kind: TokenKind) -> Result<Box<[Expr<'a>]>, Error> {
+        {
+            let t0 = self.expect_token(|_| true)?;
+            if t0.kind == terminating_token_kind {
+                return Ok(Box::new([]));
+            }
+            self.prev_token = Some(t0);
+        }
 
-        while let Some(next) = self.next_token()? {
-            match next.kind {
+        // TODO: this parser thing is stupid ^_^
+        let mut exprs = vec![];
+        loop {
+            let expr = self.parse_expr()?;
+            exprs.push(expr);
+
+            {
+                let t0 = self.expect_token(|_| true)?;
+                match t0.kind {
+                    TokenKind::Comma => {}
+                    tk if tk == terminating_token_kind => break,
+                    _ => return Err(Error::UnexpectedToken(t0.span.start)),
+                }
+            }
+        }
+        Ok(exprs.into_boxed_slice())
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr<'a>, Error> {
+        // NOTE: prefix or early out.
+        let prefix_t = self.expect_token(|_| true)?;
+        let prefix_expr = match prefix_t.kind {
+            TokenKind::Ident(..) => self.parse_path(prefix_t)?,
+            TokenKind::Int(int) => {
+                let num =
+                    i64::from_str_radix(int, 10).map_err(|_| Error::BadNum(prefix_t.span.start))?;
+                return Ok(Expr::Lit(Lit::Num(num)));
+            }
+            TokenKind::Minus => {
+                let int_t = self.expect_token(|k| matches!(k, TokenKind::Int(..)))?;
+                let TokenKind::Int(lit) = int_t.kind else {
+                    unreachable!();
+                };
+                let num =
+                    i64::from_str_radix(lit, 10).map_err(|_| Error::BadNum(int_t.span.start))?;
+                return Ok(Expr::Lit(Lit::Num(-num)));
+            }
+            _ => return Err(Error::UnexpectedToken(prefix_t.span.start)),
+        };
+
+        // NOTE: postfix, if we got here.
+        //   but can be multi-postfix (T<bla>[N], etc.).
+        let mut prefix_expr = prefix_expr;
+        loop {
+            let Some(postfix_t) = self.next_token()? else {
+                return Ok(prefix_expr);
+            };
+            match postfix_t.kind {
                 TokenKind::LAngle => {
-                    let arg = self.parse()?;
-
-                    let _rangle = self.expect_token(|k| matches!(k, TokenKind::RAngle))?;
-                    expr = Expr::Template {
-                        expr: Box::new(expr),
-                        arg: Box::new(arg),
+                    let args = self.parse_args(TokenKind::RAngle)?;
+                    prefix_expr = Expr::Template {
+                        expr: Box::new(prefix_expr),
+                        args,
                     };
                 }
                 TokenKind::LSquare => {
-                    let token = self.expect_token(|_| true)?;
-                    let len = match token.kind {
-                        TokenKind::Ident(ident) => Expr::Ident(ident),
-                        TokenKind::Lit(lit) => {
-                            let num = lit
-                                .parse::<usize>()
-                                .map_err(|_| Error::UnexpectedToken(token.span.start))?;
-                            Expr::Lit(Lit::Num(num))
-                        }
-                        _ => return Err(Error::UnexpectedToken(token.span.start)),
-                    };
-
+                    let len = self.parse_expr()?;
                     let _rsquare = self.expect_token(|k| matches!(k, TokenKind::RSquare))?;
-                    expr = Expr::Array {
-                        expr: Box::new(expr),
+                    prefix_expr = Expr::Array {
+                        expr: Box::new(prefix_expr),
                         len: Box::new(len),
                     };
                 }
                 TokenKind::Asterisk => {
-                    expr = Expr::Pointer(Box::new(expr));
+                    prefix_expr = Expr::Pointer(Box::new(prefix_expr));
                 }
-                TokenKind::RAngle | TokenKind::RSquare => {
-                    self.prev_token = Some(next);
-                    break;
+                _ => {
+                    // NOTE: there's nothing postfix'y about it.
+                    self.prev_token = Some(postfix_t);
+                    return Ok(prefix_expr);
                 }
-                _ => return Err(Error::UnexpectedToken(next.span.start)),
             }
         }
-
-        Ok(expr)
     }
 }
 
 pub fn parse(input: &str) -> Result<Expr<'_>, Error> {
-    Parser::new(input).parse()
+    match Parser::new(input).parse_expr() {
+        // NOTE: you don't want lone lits.
+        Ok(Expr::Lit(..)) => Err(Error::UnexpectedToken(0)),
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +238,7 @@ mod tests {
             "CHandle< CDOTASpecGraphPlayerData >[24]",
             "CDOTA_AbilityDraftAbilityState[MAX_ABILITY_DRAFT_ABILITIES]",
             "CCitadel_Ability_Baba_BubblingBrew::EState",
+            "CNetworkUtlVectorBase< CNetworkUtlVectorBase< EEvent, NetworkVar_m_vecActiveEvents , -1, int > >",
         ];
 
         let mut outputs: Vec<Result<Expr<'static>, Error>> = Vec::with_capacity(INPUTS.len());
@@ -229,14 +271,18 @@ mod tests {
                         expr: Ident(
                             "CNetworkUtlVectorBase",
                         ),
-                        arg: Template {
-                            expr: Ident(
-                                "CHandle",
-                            ),
-                            arg: Ident(
-                                "CBasePlayerController",
-                            ),
-                        },
+                        args: [
+                            Template {
+                                expr: Ident(
+                                    "CHandle",
+                                ),
+                                args: [
+                                    Ident(
+                                        "CBasePlayerController",
+                                    ),
+                                ],
+                            },
+                        ],
                     },
                 ),
                 Ok(
@@ -245,9 +291,11 @@ mod tests {
                             expr: Ident(
                                 "CHandle",
                             ),
-                            arg: Ident(
-                                "CDOTASpecGraphPlayerData",
-                            ),
+                            args: [
+                                Ident(
+                                    "CDOTASpecGraphPlayerData",
+                                ),
+                            ],
                         },
                         len: Lit(
                             Num(
@@ -277,6 +325,36 @@ mod tests {
                             ),
                         ],
                     ),
+                ),
+                Ok(
+                    Template {
+                        expr: Ident(
+                            "CNetworkUtlVectorBase",
+                        ),
+                        args: [
+                            Template {
+                                expr: Ident(
+                                    "CNetworkUtlVectorBase",
+                                ),
+                                args: [
+                                    Ident(
+                                        "EEvent",
+                                    ),
+                                    Ident(
+                                        "NetworkVar_m_vecActiveEvents",
+                                    ),
+                                    Lit(
+                                        Num(
+                                            -1,
+                                        ),
+                                    ),
+                                    Ident(
+                                        "int",
+                                    ),
+                                ],
+                            },
+                        ],
+                    },
                 ),
             ]
         "#]];

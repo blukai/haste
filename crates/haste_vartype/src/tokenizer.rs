@@ -7,8 +7,10 @@ pub enum TokenKind<'a> {
     LSquare,        // [
     RSquare,        // ]
     Asterisk,       // *
+    Comma,          // ,
+    Minus,          // -
     Ident(&'a str), // uint64, MAX_ABILITY_DRAFT_ABILITIES, etc..
-    Lit(&'a str),   // 256
+    Int(&'a str),   // 256
     ColonColon,     // ::
 }
 
@@ -32,12 +34,12 @@ pub struct Tokenizer<'a> {
 
 #[inline(always)]
 fn is_ident_start(ch: char) -> bool {
-    ch.is_ascii_alphabetic()
+    ch.is_ascii_alphabetic() || ch == '_'
 }
 
 #[inline(always)]
 fn is_ident_continue(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    ch.is_ascii_alphabetic() || ch.is_ascii_digit() || ch == '_'
 }
 
 impl<'a> Tokenizer<'a> {
@@ -104,12 +106,12 @@ impl<'a> Tokenizer<'a> {
     }
 
     #[inline]
-    fn emit_lit(&mut self) -> Token<'a> {
+    fn emit_int(&mut self) -> Token<'a> {
         let start = self.prev_offset();
         self.eat_while(|ch| ch.is_ascii_digit());
         let end = self.offset;
         Token::new(
-            TokenKind::Lit(&self.input[start..end]),
+            TokenKind::Int(&self.input[start..end]),
             Span::new(start as u16, end as u16),
         )
     }
@@ -132,12 +134,14 @@ impl<'a> Tokenizer<'a> {
                 '[' => break Some(Ok(self.emit(TokenKind::LSquare))),
                 ']' => break Some(Ok(self.emit(TokenKind::RSquare))),
                 '*' => break Some(Ok(self.emit(TokenKind::Asterisk))),
+                ',' => break Some(Ok(self.emit(TokenKind::Comma))),
+                '-' => break Some(Ok(self.emit(TokenKind::Minus))),
                 ':' if self.peek_char() == Some(':') => {
                     _ = self.next_char();
                     break Some(Ok(self.emit(TokenKind::ColonColon)));
                 }
                 ch if is_ident_start(ch) => break Some(Ok(self.emit_ident())),
-                ch if ch.is_ascii_digit() => break Some(Ok(self.emit_lit())),
+                ch if ch.is_ascii_digit() => break Some(Ok(self.emit_int())),
                 ch if ch.is_whitespace() => {
                     self.eat_whitespace();
                 }
@@ -170,6 +174,7 @@ CNetworkUtlVectorBase< CHandle< CBasePlayerController > >
 CHandle< CDOTASpecGraphPlayerData >[24]
 CDOTA_AbilityDraftAbilityState[MAX_ABILITY_DRAFT_ABILITIES]
 CCitadel_Ability_Baba_BubblingBrew::EState
+CNetworkUtlVectorBase< CNetworkUtlVectorBase< EEvent, NetworkVar_m_vecActiveEvents , -1, int > >
             "#;
 
         let tokenizer = Tokenizer::new(INPUT);
@@ -193,7 +198,7 @@ CCitadel_Ability_Baba_BubblingBrew::EState
                 ),
                 Ok(
                     Token {
-                        kind: Lit(
+                        kind: Int(
                             "256",
                         ),
                         span: Span { 8, 11 },
@@ -303,7 +308,7 @@ CCitadel_Ability_Baba_BubblingBrew::EState
                 ),
                 Ok(
                     Token {
-                        kind: Lit(
+                        kind: Int(
                             "24",
                         ),
                         span: Span { 125, 127 },
@@ -363,6 +368,102 @@ CCitadel_Ability_Baba_BubblingBrew::EState
                             "EState",
                         ),
                         span: Span { 225, 231 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Ident(
+                            "CNetworkUtlVectorBase",
+                        ),
+                        span: Span { 232, 253 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: LAngle,
+                        span: Span { 253, 254 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Ident(
+                            "CNetworkUtlVectorBase",
+                        ),
+                        span: Span { 255, 276 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: LAngle,
+                        span: Span { 276, 277 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Ident(
+                            "EEvent",
+                        ),
+                        span: Span { 278, 284 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Comma,
+                        span: Span { 284, 285 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Ident(
+                            "NetworkVar_m_vecActiveEvents",
+                        ),
+                        span: Span { 286, 314 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Comma,
+                        span: Span { 315, 316 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Minus,
+                        span: Span { 317, 318 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Int(
+                            "1",
+                        ),
+                        span: Span { 318, 319 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Comma,
+                        span: Span { 319, 320 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: Ident(
+                            "int",
+                        ),
+                        span: Span { 321, 324 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: RAngle,
+                        span: Span { 325, 326 },
+                    },
+                ),
+                Ok(
+                    Token {
+                        kind: RAngle,
+                        span: Span { 327, 328 },
                     },
                 ),
             ]
