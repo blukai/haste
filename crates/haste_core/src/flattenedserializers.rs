@@ -287,8 +287,7 @@ impl FlattenedSerializerContainer {
             CsvcMsgFlattenedSerializer::decode(data)?
         };
 
-        let mut field_map: NoHashMap<i32, Rc<FlattenedSerializerField>> =
-            NoHashMap::with_capacity_and_hasher(msg.fields.len(), BuildHasherDefault::default());
+        let mut fields = vec![None::<Rc<FlattenedSerializerField>>; msg.fields.len()];
         let mut serializer_map: NoHashMap<u64, Rc<FlattenedSerializer>> =
             NoHashMap::with_capacity_and_hasher(
                 msg.serializers.len(),
@@ -303,14 +302,15 @@ impl FlattenedSerializerContainer {
             let mut flattened_serializer = FlattenedSerializer::new(&msg, serializer);
 
             for field_index in serializer.fields_index.iter() {
-                if let Some(field) = field_map.get(field_index) {
+                let field_index = usize::try_from(*field_index).expect("bad field index");
+                if let Some(field) = &fields[field_index] {
                     flattened_serializer.fields.push(field.clone());
                     continue;
                 }
 
                 let mut field = FlattenedSerializerField::new(
                     &msg,
-                    &msg.fields[*field_index as usize],
+                    &msg.fields[field_index],
                     &mut vartype_items,
                     &mut vartype_item_indices,
                 )?;
@@ -366,7 +366,7 @@ impl FlattenedSerializerContainer {
                 };
 
                 let field = Rc::new(field);
-                field_map.insert(*field_index, field.clone());
+                fields[field_index] = Some(field.clone());
                 flattened_serializer.fields.push(field);
             }
 
