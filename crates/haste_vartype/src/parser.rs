@@ -295,6 +295,63 @@ pub fn parse(
 mod tests {
     use super::*;
 
+    #[derive(Clone, Copy)]
+    pub struct DebugItem<'a> {
+        src: &'a str,
+        items: &'a [Item],
+        item_indices: &'a [ItemIndex],
+        item_i: ItemIndex,
+    }
+
+    impl<'a> DebugItem<'a> {
+        fn child(&self, item_i: ItemIndex) -> Self {
+            Self { item_i, ..*self }
+        }
+
+        fn write_range(
+            &self,
+            f: &mut std::fmt::Formatter<'_>,
+            range: ItemRange,
+            sep: &str,
+        ) -> std::fmt::Result {
+            let item_indices = &self.item_indices[range.to_index_range()];
+            let mut first = true;
+            for &item_i in item_indices {
+                if first {
+                    first = false;
+                } else {
+                    f.write_str(sep)?;
+                }
+                write!(f, "{:?}", self.child(item_i))?;
+            }
+            Ok(())
+        }
+    }
+
+    impl std::fmt::Debug for DebugItem<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let item = self.items[big_item_index(self.item_i)];
+            match item.kind {
+                ItemKind::Ident => f.write_str(&self.src[item.span.to_index_range()]),
+                ItemKind::LitInt(int) => write!(f, "LitInt({int})"),
+                ItemKind::Pointer(base) => write!(f, "Ptr({:?})", self.child(base)),
+                ItemKind::Array { base, len } => {
+                    write!(f, "Array({:?}, {:?})", self.child(base), self.child(len))
+                }
+                ItemKind::Template { base, args } => {
+                    write!(f, "Template({:?}, [", self.child(base))?;
+                    self.write_range(f, args, ", ")?;
+                    f.write_str("])")
+                }
+                ItemKind::Path(segments) => {
+                    f.write_str("Path(")?;
+                    self.write_range(f, segments, "::")?;
+                    f.write_str(")")
+                }
+            }
+        }
+    }
+
     #[test]
     fn unexpected_eof() {
         let mut items = Vec::new();
@@ -325,9 +382,34 @@ mod tests {
 
         let mut items = Vec::new();
         let mut item_indices = Vec::new();
+        let mut roots = Vec::new();
         for &src in VARTYPES {
             // NOTE: just don't fail.
-            parse(src, &mut items, &mut item_indices).expect("could not parse");
+            let item_i = parse(src, &mut items, &mut item_indices).expect("could not parse");
+            roots.push(item_i);
         }
+        let debugtems = roots
+            .iter()
+            .enumerate()
+            .map(|(i, &item_i)| DebugItem {
+                src: VARTYPES[i],
+                items: &items,
+                item_indices: &item_indices,
+                item_i,
+            })
+            .collect::<Vec<DebugItem<'_>>>();
+
+        let expected = expect_test::expect![[r#"
+            [
+                Array(Path(uint64), LitInt(256)),
+                Ptr(Path(CDOTAGameManager)),
+                Template(Path(CNetworkUtlVectorBase), [Template(Path(CHandle), [Path(CBasePlayerController)])]),
+                Array(Template(Path(CHandle), [Path(CDOTASpecGraphPlayerData)]), LitInt(24)),
+                Array(Path(CDOTA_AbilityDraftAbilityState), Path(MAX_ABILITY_DRAFT_ABILITIES)),
+                Path(CCitadel_Ability_Baba_BubblingBrew::EState),
+                Template(Path(CNetworkUtlVectorBase), [Template(Path(CNetworkUtlVectorBase), [Path(EEvent), Path(NetworkVar_m_vecActiveEvents), LitInt(-1), Path(int)])]),
+            ]
+        "#]];
+        expected.assert_debug_eq(&debugtems);
     }
 }
