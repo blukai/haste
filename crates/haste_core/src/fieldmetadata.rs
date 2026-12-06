@@ -193,13 +193,11 @@ fn visit_template(
     ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
     let base = ctx.items[vartype::big_item_index(base_i)];
-    let vartype::ItemKind::Ident = base.kind else {
-        unreachable!();
-    };
-    let ident = &ctx.var_type[base.span.to_index_range()];
+    std::debug_assert_matches!(base.kind, vartype::ItemKind::Path(..));
+    let path = &ctx.var_type[base.span.to_index_range()];
 
     if matches!(
-        ident,
+        path,
         "CNetworkUtlVectorBase" | "CUtlVectorEmbeddedNetworkVar" | "CUtlVector"
     ) {
         if ctx.field.field_serializer_name.is_some() {
@@ -216,7 +214,7 @@ fn visit_template(
         //   see see https://github.com/blukai/haste/issues/15.
         let [arg, ..] = ctx.item_indices[args_ir.to_index_range()] else {
             return Err(FieldMetadataError::UnexpectedlyEmptyTemplate(
-                ident.to_string(),
+                path.to_string(),
             ));
         };
         return visit_any(arg, ctx).map(|field_metadata| FieldMetadata {
@@ -227,7 +225,7 @@ fn visit_template(
         });
     }
 
-    visit_ident(ident, ctx)
+    visit_ident(path, ctx)
 }
 
 #[inline]
@@ -239,9 +237,9 @@ fn visit_array(
     let base = ctx.items[vartype::big_item_index(base_i)];
     let len = ctx.items[vartype::big_item_index(len_i)];
 
-    if let vartype::ItemKind::Ident = base.kind {
-        let ident = &ctx.var_type[base.span.to_index_range()];
-        if ident == "char" {
+    if let vartype::ItemKind::Path(_) = base.kind {
+        let path = &ctx.var_type[base.span.to_index_range()];
+        if path == "char" {
             return Ok(FieldMetadata {
                 special_descriptor: None,
                 decoder: FieldDecoder::new_string(),
@@ -250,17 +248,15 @@ fn visit_array(
     }
 
     let length = match len.kind {
-        vartype::ItemKind::Ident => {
-            let ident = &ctx.var_type[base.span.to_index_range()];
-            match ident {
+        vartype::ItemKind::Path(_) => {
+            let path = &ctx.var_type[len.span.to_index_range()];
+            match path {
                 // NOTE: it seems like this was changed from array to vec, see
                 // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
                 // TODO: test ability draft game
                 "MAX_ABILITY_DRAFT_ABILITIES" => Ok(48),
                 "DOTA_ABILITY_DRAFT_HEROES_PER_GAME" => Ok(10),
-                _ => Err(FieldMetadataError::UnknownArrayLengthIdent(
-                    ident.to_owned(),
-                )),
+                _ => Err(FieldMetadataError::UnknownArrayLengthIdent(path.to_owned())),
             }
         }
         vartype::ItemKind::LitInt(int) => {
@@ -276,7 +272,7 @@ fn visit_array(
 }
 
 #[inline]
-fn visit_pointer(_ctx: &ItemContext<'_>) -> Result<FieldMetadata, FieldMetadataError> {
+fn visit_pointer() -> Result<FieldMetadata, FieldMetadataError> {
     Ok(FieldMetadata {
         special_descriptor: Some(FieldSpecialDescriptor::Pointer),
         decoder: FieldDecoder::new_bool(),
@@ -285,15 +281,13 @@ fn visit_pointer(_ctx: &ItemContext<'_>) -> Result<FieldMetadata, FieldMetadataE
 
 #[inline]
 fn visit_path(
-    segments_ir: vartype::ItemRange,
+    item_i: vartype::ItemIndex,
     ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    match segments_ir {
-        _ => Ok(FieldMetadata {
-            special_descriptor: None,
-            decoder: FieldDecoder::new_u64(ctx.field),
-        }),
-    }
+    let item = ctx.items[vartype::big_item_index(item_i)];
+    std::debug_assert_matches!(item.kind, vartype::ItemKind::Path(..));
+    let path = &ctx.var_type[item.span.to_index_range()];
+    visit_ident(path, ctx)
 }
 
 #[inline]
@@ -303,15 +297,12 @@ fn visit_any(
 ) -> Result<FieldMetadata, FieldMetadataError> {
     let item = ctx.items[vartype::big_item_index(item_i)];
     match item.kind {
-        vartype::ItemKind::Ident => {
-            let ident = &ctx.var_type[item.span.to_index_range()];
-            visit_ident(ident, ctx)
-        }
+        vartype::ItemKind::Ident => unreachable!(),
         vartype::ItemKind::LitInt(_) => unreachable!(),
         vartype::ItemKind::Template { base, args } => visit_template(base, args, ctx),
         vartype::ItemKind::Array { base, len } => visit_array(base, len, ctx),
-        vartype::ItemKind::Pointer(_) => visit_pointer(ctx),
-        vartype::ItemKind::Path(segments) => visit_path(segments, ctx),
+        vartype::ItemKind::Pointer(_) => visit_pointer(),
+        vartype::ItemKind::Path(_) => visit_path(item_i, ctx),
     }
 }
 

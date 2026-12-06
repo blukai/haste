@@ -142,10 +142,8 @@ impl<'a> Parser<'a> {
                 self.next_token();
             }
             _ => {
-                // TODO: don't return a single segment kind of thing; always return a path kind of thing.
-                return Ok(first_segment_i);
-                // let item_range = self.push_item_indices(&[first_segment_i]);
-                // return Ok(self.push_item(ItemKind::Path(item_range), first_segment_t.span));
+                let item_range = self.push_item_indices(&[first_segment_i]);
+                return Ok(self.push_item(ItemKind::Path(item_range), first_segment_t.span));
             }
         }
 
