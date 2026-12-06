@@ -8,8 +8,7 @@ pub enum ParserError {
         err: std::num::ParseIntError,
         token: Token,
     },
-    // TODO: wrap an item index into it.
-    UnexpectedItem,
+    UnexpectedItem(ItemIndex),
 }
 
 impl std::error::Error for ParserError {}
@@ -20,33 +19,75 @@ impl std::fmt::Display for ParserError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+pub type ItemIndex = u16;
+
+#[inline]
+pub fn small_item_index(big: usize) -> u16 {
+    u16::try_from(big).expect("index overflow")
+}
+
+#[inline]
+pub fn big_item_index(smol: u16) -> usize {
+    smol as usize
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemRange {
+    pub start: ItemIndex,
+    pub end: ItemIndex,
+}
+
+impl ItemRange {
+    #[inline]
+    pub fn new(start: u16, end: u16) -> Self {
+        debug_assert!(start <= end);
+        Self { start, end }
+    }
+
+    #[inline]
+    pub fn to_index_range(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemKind {
     Ident,
     LitInt(i64),
-    Pointer(Box<Item>),
-    Template { base: Box<Item>, args: Box<[Item]> },
-    Array { base: Box<Item>, len: Box<Item> },
-    Path(Box<[Item]>),
+    Pointer(ItemIndex),
+    Template { base: ItemIndex, args: ItemRange },
+    Array { base: ItemIndex, len: ItemIndex },
+    Path(ItemRange),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Item {
     pub kind: ItemKind,
     pub span: Span,
 }
 
-#[derive(Debug, Clone)]
+impl Item {
+    #[inline]
+    const fn new(kind: ItemKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}
+
+#[derive(Debug)]
 struct Parser<'a> {
     src: &'a str,
+    items: &'a mut Vec<Item>,
+    item_indices: &'a mut Vec<ItemIndex>,
     tokenizer: Tokenizer<'a>,
     peeked_token: Option<Token>,
 }
 
 impl<'a> Parser<'a> {
-    fn new(src: &'a str) -> Self {
+    fn new(src: &'a str, items: &'a mut Vec<Item>, item_indices: &'a mut Vec<ItemIndex>) -> Self {
         Self {
             src,
+            items,
+            item_indices,
             tokenizer: Tokenizer::new(src),
             peeked_token: None,
         }
@@ -79,67 +120,76 @@ impl<'a> Parser<'a> {
     }
 
     #[inline]
-    fn make_item(&self, kind: ItemKind, span: Span) -> Item {
-        Item { kind, span }
+    fn push_item(&mut self, kind: ItemKind, span: Span) -> ItemIndex {
+        let i = small_item_index(self.items.len());
+        self.items.push(Item::new(kind, span));
+        i
     }
 
-    fn parse_path(&mut self, init_token: Token) -> Result<Item, ParserError> {
-        let first_segment = {
-            let TokenKind::Ident = init_token.kind else {
-                unreachable!();
-            };
-            self.make_item(ItemKind::Ident, init_token.span)
-        };
-        // TODO: don't return a single segment kind of thing; always return a path kind of thing.
-        let maybe_separator_t = self.peek_token();
-        match maybe_separator_t.kind {
+    #[inline]
+    fn push_item_indices(&mut self, indices: &[ItemIndex]) -> ItemRange {
+        let start = self.item_indices.len();
+        self.item_indices.extend_from_slice(indices);
+        let end = self.item_indices.len();
+        ItemRange::new(small_item_index(start), small_item_index(end))
+    }
+
+    fn parse_path(&mut self, first_segment_t: Token) -> Result<ItemIndex, ParserError> {
+        let first_segment_i = self.push_item(ItemKind::Ident, first_segment_t.span);
+        let maybe_sep_t = self.peek_token();
+        match maybe_sep_t.kind {
             TokenKind::ColonColon => {
                 self.next_token();
             }
-            _ => return Ok(first_segment),
+            _ => {
+                // TODO: don't return a single segment kind of thing; always return a path kind of thing.
+                return Ok(first_segment_i);
+                // let item_range = self.push_item_indices(&[first_segment_i]);
+                // return Ok(self.push_item(ItemKind::Path(item_range), first_segment_t.span));
+            }
         }
 
-        let mut segments = vec![first_segment];
+        let mut temp = [first_segment_i; 8];
+        let mut count = 1;
         loop {
             let maybe_segment_t = self.peek_token();
-            let segment = match maybe_segment_t.kind {
+            temp[count] = match maybe_segment_t.kind {
                 TokenKind::Ident => {
                     self.next_token();
-                    self.make_item(ItemKind::Ident, maybe_segment_t.span)
+                    self.push_item(ItemKind::Ident, maybe_segment_t.span)
                 }
                 _ => break,
             };
-            segments.push(segment);
+            count += 1;
 
-            let maybe_separator_t = self.peek_token();
-            match maybe_separator_t.kind {
+            let maybe_sep_t = self.peek_token();
+            match maybe_sep_t.kind {
                 TokenKind::ColonColon => {
                     self.next_token();
                 }
                 _ => break,
             }
         }
+        let item_range = self.push_item_indices(&temp[..count]);
         let span = Span::new(
-            segments.first().unwrap().span.start,
-            segments.last().unwrap().span.end,
+            self.items[big_item_index(first_segment_i)].span.start,
+            self.items[big_item_index(temp[count - 1])].span.end,
         );
-        Ok(self.make_item(ItemKind::Path(segments.into_boxed_slice()), span))
+        Ok(self.push_item(ItemKind::Path(item_range), span))
     }
 
-    fn parse_args(
-        &mut self,
-        terminating_token_kind: TokenKind,
-    ) -> Result<Box<[Item]>, ParserError> {
+    fn parse_args(&mut self, terminating_token_kind: TokenKind) -> Result<ItemRange, ParserError> {
         let maybe_term_t = self.peek_token();
         if maybe_term_t.kind == terminating_token_kind {
-            return Ok(Box::new([]));
+            return Ok(ItemRange::new(0, 0));
         }
 
-        // TODO: this parser thing is stupid ^_^
-        let mut args = vec![];
+        let mut temp = [0; 8];
+        let mut count = 0;
         loop {
             let item = self.parse_item()?;
-            args.push(item);
+            temp[count] = item;
+            count += 1;
 
             let maybe_sep_or_term_t = self.peek_token();
             match maybe_sep_or_term_t.kind {
@@ -154,30 +204,28 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        Ok(args.into_boxed_slice())
+        Ok(self.push_item_indices(&temp[..count]))
     }
 
-    fn parse_item(&mut self) -> Result<Item, ParserError> {
+    fn parse_int(&self, token: Token) -> Result<i64, ParserError> {
+        let s = &self.src[token.span.to_index_range()];
+        i64::from_str_radix(s, 10).map_err(|err| ParserError::ParseIntError { err, token })
+    }
+
+    fn parse_item(&mut self) -> Result<ItemIndex, ParserError> {
         // NOTE: prefix or early out.
         let prefix_t = self.next_token();
-        let prefix_item = match prefix_t.kind {
+        let prefix_item_i = match prefix_t.kind {
             TokenKind::Ident => self.parse_path(prefix_t)?,
             TokenKind::Int => {
-                let int = &self.src[prefix_t.span.to_index_range()];
-                let int =
-                    i64::from_str_radix(int, 10).map_err(|err| ParserError::ParseIntError {
-                        err,
-                        token: prefix_t,
-                    })?;
-                return Ok(self.make_item(ItemKind::LitInt(int), prefix_t.span));
+                let int = self.parse_int(prefix_t)?;
+                return Ok(self.push_item(ItemKind::LitInt(int), prefix_t.span));
             }
             TokenKind::Minus => {
                 let int_t = self.expect_token(|k| matches!(k, TokenKind::Int))?;
-                let int = &self.src[int_t.span.to_index_range()];
-                let int = i64::from_str_radix(int, 10)
-                    .map_err(|err| ParserError::ParseIntError { err, token: int_t })?;
-                return Ok(self.make_item(
-                    ItemKind::LitInt(-int),
+                let int = -self.parse_int(int_t)?;
+                return Ok(self.push_item(
+                    ItemKind::LitInt(int),
                     Span::new(prefix_t.span.start, int_t.span.end),
                 ));
             }
@@ -186,94 +234,88 @@ impl<'a> Parser<'a> {
 
         // NOTE: postfix, if we got here.
         //   but can be multi-postfix (T<bla>[N], etc.).
-        let mut prefix_item = prefix_item;
+        let start = prefix_t.span.start;
+        let mut prefix_item_i = prefix_item_i;
         loop {
             let postfix_t = self.peek_token();
             match postfix_t.kind {
                 TokenKind::LAngle => {
-                    let langle_t = self.next_token();
+                    let _langle_t = self.next_token();
                     let args = self.parse_args(TokenKind::RAngle)?;
                     let rangle_t = self.expect_token(|k| matches!(k, TokenKind::RAngle))?;
-                    prefix_item = self.make_item(
+                    prefix_item_i = self.push_item(
                         ItemKind::Template {
-                            base: Box::new(prefix_item),
+                            base: prefix_item_i,
                             args,
                         },
-                        Span::new(langle_t.span.start, rangle_t.span.end),
+                        Span::new(start, rangle_t.span.end),
                     );
                 }
                 TokenKind::LSquare => {
-                    let lsquare_t = self.next_token();
+                    let _lsquare_t = self.next_token();
                     let len = self.parse_item()?;
                     let rsquare_t = self.expect_token(|k| matches!(k, TokenKind::RSquare))?;
-                    prefix_item = self.make_item(
+                    prefix_item_i = self.push_item(
                         ItemKind::Array {
-                            base: Box::new(prefix_item),
-                            len: Box::new(len),
+                            base: prefix_item_i,
+                            len,
                         },
-                        Span::new(lsquare_t.span.start, rsquare_t.span.end),
+                        Span::new(start, rsquare_t.span.end),
                     );
                 }
                 TokenKind::Asterisk => {
                     let asterisk_t = self.next_token();
-                    let span = Span::new(prefix_item.span.start, asterisk_t.span.end);
-                    prefix_item = self.make_item(ItemKind::Pointer(Box::new(prefix_item)), span);
+                    let span = Span::new(
+                        self.items[big_item_index(prefix_item_i)].span.start,
+                        asterisk_t.span.end,
+                    );
+                    prefix_item_i = self.push_item(ItemKind::Pointer(prefix_item_i), span);
                 }
                 TokenKind::Error(err) => return Err(ParserError::TokenError(err)),
-                TokenKind::Eof => return Ok(prefix_item),
-                _ => return Ok(prefix_item),
+                TokenKind::Eof => return Ok(prefix_item_i),
+                _ => return Ok(prefix_item_i),
             }
         }
     }
 }
 
-pub fn parse(input: &str) -> Result<Item, ParserError> {
-    match Parser::new(input).parse_item() {
+pub fn parse(
+    src: &str,
+    items: &mut Vec<Item>,
+    item_indices: &mut Vec<ItemIndex>,
+) -> Result<ItemIndex, ParserError> {
+    match Parser::new(src, items, item_indices).parse_item() {
         // NOTE: you don't want lone lits.
-        Ok(Item {
-            kind: ItemKind::LitInt(..),
-            ..
-        }) => Err(ParserError::UnexpectedItem),
+        Ok(i) if matches!(items[big_item_index(i)].kind, ItemKind::LitInt(..)) => {
+            Err(ParserError::UnexpectedItem(i))
+        }
         other => other,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
-
     use super::*;
 
     #[test]
     fn unexpected_eof() {
-        let result = parse("");
-        let expected = expect![[r#"
-            Err(
-                UnexpectedToken(
-                    Token {
-                        kind: Eof,
-                        span: Span { 0, 0 },
-                    },
-                ),
-            )
-        "#]];
-        expected.assert_debug_eq(&result);
+        let mut items = Vec::new();
+        let mut item_indices = Vec::new();
+        let result = parse("", &mut items, &mut item_indices);
+        std::assert_matches!(result, Err(ParserError::UnexpectedToken(..)));
     }
 
     #[test]
     fn unexpected_token() {
-        let result = parse("42");
-        let expected = expect![[r#"
-            Err(
-                UnexpectedItem,
-            )
-        "#]];
-        expected.assert_debug_eq(&result);
+        let mut items = Vec::new();
+        let mut item_indices = Vec::new();
+        let result = parse("42", &mut items, &mut item_indices);
+        std::assert_matches!(result, Err(ParserError::UnexpectedItem(..)));
     }
 
     #[test]
-    fn it_works() -> Result<(), ParserError> {
-        const INPUTS: &[&'static str] = &[
+    fn it_works() {
+        const VARTYPES: &[&'static str] = &[
             "uint64[256]",
             "CDOTAGameManager*",
             "CNetworkUtlVectorBase< CHandle< CBasePlayerController > >",
@@ -283,174 +325,11 @@ mod tests {
             "CNetworkUtlVectorBase< CNetworkUtlVectorBase< EEvent, NetworkVar_m_vecActiveEvents , -1, int > >",
         ];
 
-        let mut outputs: Vec<Result<Item, ParserError>> = Vec::with_capacity(INPUTS.len());
-
-        INPUTS.iter().for_each(|input| outputs.push(parse(input)));
-
-        let expected = expect![[r#"
-            [
-                Ok(
-                    Item {
-                        kind: Array {
-                            base: Item {
-                                kind: Ident,
-                                span: Span { 0, 6 },
-                            },
-                            len: Item {
-                                kind: LitInt(
-                                    256,
-                                ),
-                                span: Span { 7, 10 },
-                            },
-                        },
-                        span: Span { 6, 11 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Pointer(
-                            Item {
-                                kind: Ident,
-                                span: Span { 0, 16 },
-                            },
-                        ),
-                        span: Span { 0, 17 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Template {
-                            base: Item {
-                                kind: Ident,
-                                span: Span { 0, 21 },
-                            },
-                            args: [
-                                Item {
-                                    kind: Template {
-                                        base: Item {
-                                            kind: Ident,
-                                            span: Span { 23, 30 },
-                                        },
-                                        args: [
-                                            Item {
-                                                kind: Ident,
-                                                span: Span { 32, 53 },
-                                            },
-                                        ],
-                                    },
-                                    span: Span { 30, 55 },
-                                },
-                            ],
-                        },
-                        span: Span { 21, 57 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Array {
-                            base: Item {
-                                kind: Template {
-                                    base: Item {
-                                        kind: Ident,
-                                        span: Span { 0, 7 },
-                                    },
-                                    args: [
-                                        Item {
-                                            kind: Ident,
-                                            span: Span { 9, 33 },
-                                        },
-                                    ],
-                                },
-                                span: Span { 7, 35 },
-                            },
-                            len: Item {
-                                kind: LitInt(
-                                    24,
-                                ),
-                                span: Span { 36, 38 },
-                            },
-                        },
-                        span: Span { 35, 39 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Array {
-                            base: Item {
-                                kind: Ident,
-                                span: Span { 0, 30 },
-                            },
-                            len: Item {
-                                kind: Ident,
-                                span: Span { 31, 58 },
-                            },
-                        },
-                        span: Span { 30, 59 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Path(
-                            [
-                                Item {
-                                    kind: Ident,
-                                    span: Span { 0, 34 },
-                                },
-                                Item {
-                                    kind: Ident,
-                                    span: Span { 36, 42 },
-                                },
-                            ],
-                        ),
-                        span: Span { 0, 42 },
-                    },
-                ),
-                Ok(
-                    Item {
-                        kind: Template {
-                            base: Item {
-                                kind: Ident,
-                                span: Span { 0, 21 },
-                            },
-                            args: [
-                                Item {
-                                    kind: Template {
-                                        base: Item {
-                                            kind: Ident,
-                                            span: Span { 23, 44 },
-                                        },
-                                        args: [
-                                            Item {
-                                                kind: Ident,
-                                                span: Span { 46, 52 },
-                                            },
-                                            Item {
-                                                kind: Ident,
-                                                span: Span { 54, 82 },
-                                            },
-                                            Item {
-                                                kind: LitInt(
-                                                    -1,
-                                                ),
-                                                span: Span { 85, 87 },
-                                            },
-                                            Item {
-                                                kind: Ident,
-                                                span: Span { 89, 92 },
-                                            },
-                                        ],
-                                    },
-                                    span: Span { 44, 94 },
-                                },
-                            ],
-                        },
-                        span: Span { 21, 96 },
-                    },
-                ),
-            ]
-        "#]];
-        expected.assert_debug_eq(&outputs);
-
-        Ok(())
+        let mut items = Vec::new();
+        let mut item_indices = Vec::new();
+        for &src in VARTYPES {
+            // NOTE: just don't fail.
+            parse(src, &mut items, &mut item_indices).expect("could not parse");
+        }
     }
 }

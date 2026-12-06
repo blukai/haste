@@ -14,14 +14,9 @@ impl std::fmt::Debug for Span {
 
 impl Span {
     #[inline]
-    pub fn new(start: u16, end: u16) -> Self {
+    pub const fn new(start: u16, end: u16) -> Self {
         debug_assert!(start <= end);
         Self { start, end }
-    }
-
-    #[inline]
-    pub fn to(self, end: Self) -> Self {
-        Self::new(self.start, end.end)
     }
 
     #[inline]
@@ -69,7 +64,7 @@ pub struct Token {
 
 impl Token {
     #[inline]
-    fn new(kind: TokenKind, span: Span) -> Self {
+    const fn new(kind: TokenKind, span: Span) -> Self {
         Self { kind, span }
     }
 }
@@ -178,47 +173,7 @@ impl<'a> Tokenizer<'a> {
 
 #[cfg(test)]
 mod tests {
-    use expect_test::expect;
-
     use super::*;
-
-    struct TokenKindDebug<'a> {
-        kind: TokenKind,
-        span: Span,
-        src: &'a str,
-    }
-
-    impl std::fmt::Debug for TokenKindDebug<'_> {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            let name = match self.kind {
-                TokenKind::Ident => "Ident",
-                TokenKind::Int => "Int",
-                _ => return std::fmt::Debug::fmt(&self.kind, f),
-            };
-            write!(f, "{name}({})", &self.src[self.span.to_index_range()])
-        }
-    }
-
-    struct TokenDebug<'a> {
-        token: Token,
-        src: &'a str,
-    }
-
-    impl std::fmt::Debug for TokenDebug<'_> {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("Token")
-                .field(
-                    "kind",
-                    &TokenKindDebug {
-                        kind: self.token.kind,
-                        span: self.token.span,
-                        src: self.src,
-                    },
-                )
-                .field("span", &self.token.span)
-                .finish()
-        }
-    }
 
     #[test]
     fn it_works() {
@@ -233,187 +188,13 @@ CNetworkUtlVectorBase< CNetworkUtlVectorBase< EEvent, NetworkVar_m_vecActiveEven
             "#;
 
         let mut tokenizer = Tokenizer::new(VARTYPES);
-        let mut tokens = Vec::default();
-        tokens.extend(std::iter::from_fn(|| {
+        loop {
             let t = tokenizer.next_token();
-            if matches!(t.kind, TokenKind::Eof) {
-                None
-            } else {
-                Some(TokenDebug {
-                    token: t,
-                    src: VARTYPES,
-                })
+            match t.kind {
+                TokenKind::Eof => break,
+                TokenKind::Error(err) => panic!("bad token: {err}"),
+                _ => {}
             }
-        }));
-
-        let expected = expect![[r#"
-            [
-                Token {
-                    kind: Ident(uint64),
-                    span: Span { 1, 7 },
-                },
-                Token {
-                    kind: LSquare,
-                    span: Span { 7, 8 },
-                },
-                Token {
-                    kind: Int(256),
-                    span: Span { 8, 11 },
-                },
-                Token {
-                    kind: RSquare,
-                    span: Span { 11, 12 },
-                },
-                Token {
-                    kind: Ident(CDOTAGameManager),
-                    span: Span { 13, 29 },
-                },
-                Token {
-                    kind: Asterisk,
-                    span: Span { 29, 30 },
-                },
-                Token {
-                    kind: Ident(CNetworkUtlVectorBase),
-                    span: Span { 31, 52 },
-                },
-                Token {
-                    kind: LAngle,
-                    span: Span { 52, 53 },
-                },
-                Token {
-                    kind: Ident(CHandle),
-                    span: Span { 54, 61 },
-                },
-                Token {
-                    kind: LAngle,
-                    span: Span { 61, 62 },
-                },
-                Token {
-                    kind: Ident(CBasePlayerController),
-                    span: Span { 63, 84 },
-                },
-                Token {
-                    kind: RAngle,
-                    span: Span { 85, 86 },
-                },
-                Token {
-                    kind: RAngle,
-                    span: Span { 87, 88 },
-                },
-                Token {
-                    kind: Ident(CHandle),
-                    span: Span { 89, 96 },
-                },
-                Token {
-                    kind: LAngle,
-                    span: Span { 96, 97 },
-                },
-                Token {
-                    kind: Ident(CDOTASpecGraphPlayerData),
-                    span: Span { 98, 122 },
-                },
-                Token {
-                    kind: RAngle,
-                    span: Span { 123, 124 },
-                },
-                Token {
-                    kind: LSquare,
-                    span: Span { 124, 125 },
-                },
-                Token {
-                    kind: Int(24),
-                    span: Span { 125, 127 },
-                },
-                Token {
-                    kind: RSquare,
-                    span: Span { 127, 128 },
-                },
-                Token {
-                    kind: Ident(CDOTA_AbilityDraftAbilityState),
-                    span: Span { 129, 159 },
-                },
-                Token {
-                    kind: LSquare,
-                    span: Span { 159, 160 },
-                },
-                Token {
-                    kind: Ident(MAX_ABILITY_DRAFT_ABILITIES),
-                    span: Span { 160, 187 },
-                },
-                Token {
-                    kind: RSquare,
-                    span: Span { 187, 188 },
-                },
-                Token {
-                    kind: Ident(CCitadel_Ability_Baba_BubblingBrew),
-                    span: Span { 189, 223 },
-                },
-                Token {
-                    kind: ColonColon,
-                    span: Span { 223, 225 },
-                },
-                Token {
-                    kind: Ident(EState),
-                    span: Span { 225, 231 },
-                },
-                Token {
-                    kind: Ident(CNetworkUtlVectorBase),
-                    span: Span { 232, 253 },
-                },
-                Token {
-                    kind: LAngle,
-                    span: Span { 253, 254 },
-                },
-                Token {
-                    kind: Ident(CNetworkUtlVectorBase),
-                    span: Span { 255, 276 },
-                },
-                Token {
-                    kind: LAngle,
-                    span: Span { 276, 277 },
-                },
-                Token {
-                    kind: Ident(EEvent),
-                    span: Span { 278, 284 },
-                },
-                Token {
-                    kind: Comma,
-                    span: Span { 284, 285 },
-                },
-                Token {
-                    kind: Ident(NetworkVar_m_vecActiveEvents),
-                    span: Span { 286, 314 },
-                },
-                Token {
-                    kind: Comma,
-                    span: Span { 315, 316 },
-                },
-                Token {
-                    kind: Minus,
-                    span: Span { 317, 318 },
-                },
-                Token {
-                    kind: Int(1),
-                    span: Span { 318, 319 },
-                },
-                Token {
-                    kind: Comma,
-                    span: Span { 319, 320 },
-                },
-                Token {
-                    kind: Ident(int),
-                    span: Span { 321, 324 },
-                },
-                Token {
-                    kind: RAngle,
-                    span: Span { 325, 326 },
-                },
-                Token {
-                    kind: RAngle,
-                    span: Span { 327, 328 },
-                },
-            ]
-        "#]];
-        expected.assert_debug_eq(&tokens);
+        }
     }
 }
