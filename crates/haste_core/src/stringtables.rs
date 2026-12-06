@@ -1,9 +1,7 @@
 use std::cell::UnsafeCell;
-use std::hash::BuildHasherDefault;
 use std::mem::MaybeUninit;
 use std::rc::Rc;
 
-use mars::nohash::NoHashMap;
 use valveprotos::common::{CDemoStringTables, c_demo_string_tables};
 
 use crate::bitreader::BitReader;
@@ -51,7 +49,7 @@ pub struct StringTable {
     flags: i32,
     using_varint_bitcounts: bool,
 
-    items: NoHashMap<i32, StringTableItem>,
+    items: Vec<Option<StringTableItem>>,
 
     history: Vec<StringHistoryEntry>,
     string_buf: Vec<u8>,
@@ -69,7 +67,7 @@ impl StringTable {
         using_varint_bitcounts: bool,
     ) -> Self {
         #[inline(always)]
-        unsafe fn make_vec<T>(size: usize) -> Vec<T> {
+        unsafe fn make_uninit_vec<T>(size: usize) -> Vec<T> {
             let mut vec = Vec::with_capacity(size);
             vec.set_len(size);
             vec
@@ -82,12 +80,12 @@ impl StringTable {
             user_data_size_bits,
             flags,
             using_varint_bitcounts,
-            items: NoHashMap::with_capacity_and_hasher(1024, BuildHasherDefault::default()),
+            items: Vec::from_fn(1024, |_| None),
 
-            history: unsafe { make_vec(HISTORY_SIZE) },
-            string_buf: unsafe { make_vec(1024) },
-            user_data_buf: unsafe { make_vec(MAX_USERDATA_SIZE) },
-            user_data_uncompressed_buf: unsafe { make_vec(MAX_USERDATA_SIZE) },
+            history: unsafe { make_uninit_vec(HISTORY_SIZE) },
+            string_buf: unsafe { make_uninit_vec(1024) },
+            user_data_buf: unsafe { make_uninit_vec(MAX_USERDATA_SIZE) },
+            user_data_uncompressed_buf: unsafe { make_uninit_vec(MAX_USERDATA_SIZE) },
         }
     }
 
@@ -102,14 +100,16 @@ impl StringTable {
     ) -> Result<(), snap::Error> {
         let mut entry_index: i32 = -1;
 
-        // TODO: feature flag or something for a static allocation of history,
-        // string_buf and user_data_buf in single threaded environment (similar
-        // to what butterfly does).
-        // NOTE: making thing static wins us 10ms
-
-        // > cost of zero-initializing a buffer of 1024 bytes on the stack can
-        // be disproportionately high
-        // https://www.reddit.com/r/rust/comments/9ozddb/comment/e7z2qi1/?utm_source=share&utm_medium=web2x&context=3
+        // NOTE(061226): i vaguely remember .. i eneded up storing history thing in self.history ?
+        //
+        //   TODO: feature flag or something for a static allocation of history,
+        //   string_buf and user_data_buf in single threaded environment (similar
+        //   to what butterfly does).
+        //   NOTE: making thing static wins us 10ms
+        //
+        //   > cost of zero-initializing a buffer of 1024 bytes on the stack can
+        //   be disproportionately high
+        //   https://www.reddit.com/r/rust/comments/9ozddb/comment/e7z2qi1/?utm_source=share&utm_medium=web2x&context=3
 
         let history = &mut self.history;
         let mut history_delta_index: usize = 0;
@@ -219,9 +219,14 @@ impl StringTable {
                 None
             };
 
-            self.items
-                .entry(entry_index)
-                .and_modify(|entry| {
+            let entry_index = usize::try_from(entry_index).expect("bad entry index");
+            if entry_index >= self.items.len() {
+                std::hint::cold_path();
+                debug_assert!(entry_index < 1 << 16);
+                self.items.resize_with(entry_index + 1, || None);
+            }
+            match &mut self.items[entry_index] {
+                Some(entry) => {
                     if let Some(dst_container) = entry.user_data.as_ref() {
                         if let Some(src) = user_data {
                             let dst = unsafe { dst_container.get().as_mut().unwrap_unchecked() };
@@ -231,15 +236,18 @@ impl StringTable {
                     } else {
                         entry.user_data = user_data.map(|v| Rc::new(UnsafeCell::new(v.to_vec())));
                     }
-                })
-                .or_insert_with(|| StringTableItem {
-                    string: string.map(|src| {
-                        let mut dst = Vec::with_capacity(src.len());
-                        dst.extend_from_slice(src);
-                        dst
-                    }),
-                    user_data: user_data.map(|v| Rc::new(UnsafeCell::new(v.to_vec()))),
-                });
+                }
+                slot @ None => {
+                    *slot = Some(StringTableItem {
+                        string: string.map(|src| {
+                            let mut dst = Vec::with_capacity(src.len());
+                            dst.extend_from_slice(src);
+                            dst
+                        }),
+                        user_data: user_data.map(|v| Rc::new(UnsafeCell::new(v.to_vec()))),
+                    });
+                }
+            }
         }
 
         Ok(())
@@ -250,29 +258,43 @@ impl StringTable {
             self.name.as_ref().eq(table.table_name()),
             "trying to do a full update on the wrong table"
         );
+
         // copying clarity's behaviour
         // src/main/java/skadistats/clarity/processor/stringtables/BaseStringTableEmitter.java
         debug_assert!(
-            table.items.len() >= self.items.len(),
+            {
+                let count = self.items.iter().filter(|it| it.is_some()).count();
+                table.items.len() >= count
+            },
             "removing entries is not supported"
         );
 
+        if table.items.len() > self.items.len() {
+            std::hint::cold_path();
+            self.items.resize_with(table.items.len(), || None);
+        }
+
         for (i, incoming) in table.items.iter().enumerate() {
-            self.items
-                .entry(i as i32)
-                .and_modify(|existing| {
-                    existing.user_data = incoming
+            match &mut self.items[i] {
+                Some(entry) => {
+                    entry.user_data = incoming
                         .data
                         .as_ref()
+                        // TODO: can you not clone, but take the data?
                         .map(|data| Rc::new(UnsafeCell::new(data.clone())))
-                })
-                .or_insert_with(|| StringTableItem {
-                    string: incoming.str.as_ref().map(|v| v.as_bytes().to_vec()),
-                    user_data: incoming
-                        .data
-                        .as_ref()
-                        .map(|data| Rc::new(UnsafeCell::new(data.clone()))),
-                });
+                }
+                slot @ None => {
+                    *slot = Some(StringTableItem {
+                        // TODO: can you not clone, but take the data?
+                        string: incoming.str.as_ref().map(|v| v.as_bytes().to_vec()),
+                        user_data: incoming
+                            .data
+                            .as_ref()
+                            // TODO: can you not clone, but take the data?
+                            .map(|data| Rc::new(UnsafeCell::new(data.clone()))),
+                    });
+                }
+            }
         }
     }
 
@@ -287,13 +309,16 @@ impl StringTable {
     }
 
     #[inline]
-    pub fn items(&self) -> impl Iterator<Item = (&i32, &StringTableItem)> {
-        self.items.iter()
+    pub fn items(&self) -> impl Iterator<Item = (i32, &StringTableItem)> {
+        self.items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| it.as_ref().map(|it| (i as i32, it)))
     }
 
     #[inline]
-    pub fn get_item(&self, entry_index: &i32) -> Option<&StringTableItem> {
-        self.items.get(entry_index)
+    pub fn get_item(&self, entry_index: i32) -> Option<&StringTableItem> {
+        self.items.get(entry_index as usize)?.as_ref()
     }
 }
 
