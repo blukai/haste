@@ -1,12 +1,6 @@
 use std::fmt::Debug;
 
-// start and end are byte positions relative to the beginning of the input.
-//
-// it might be intuitive to use usize to represent byte positions, but there's absolutely no need
-// for that. usize is a pointer-size type. u16 is more then enough to fit numbers that are needed
-// to be fit. with u16' size of whole struct is 4 bytes while with usize' it would have been 16
-// (unless u're running this on some obscure os / hardware.
-#[derive(PartialEq, Eq, Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Span {
     pub start: u16,
     pub end: u16,
@@ -21,12 +15,19 @@ impl Debug for Span {
 }
 
 impl Span {
+    #[inline]
     pub fn new(start: u16, end: u16) -> Self {
         debug_assert!(start <= end);
         Self { start, end }
     }
 
+    #[inline]
     pub fn to(self, end: Self) -> Self {
         Self::new(self.start, end.end)
+    }
+
+    #[inline]
+    pub fn to_index_range(self) -> std::ops::Range<usize> {
+        self.start as usize..self.end as usize
     }
 }

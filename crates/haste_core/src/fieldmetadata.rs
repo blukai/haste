@@ -1,17 +1,17 @@
 use crate::fielddecoder::{FieldDecoder, FieldDecoderConstructionError};
 use crate::flattenedserializers::FlattenedSerializerField;
-use crate::vartype::{self, Expr, Lit};
+use crate::vartype;
 
 #[derive(thiserror::Error, Debug)]
 pub enum FieldMetadataError {
     #[error(transparent)]
-    VarTypeParseError(#[from] vartype::Error),
+    VarTypeParserError(#[from] vartype::ParserError),
     #[error(transparent)]
     FieldDecoderConstructionError(#[from] FieldDecoderConstructionError),
     #[error("unknown array length ident: {0}")]
     UnknownArrayLengthIdent(String),
     #[error("invalid array length num: {0}")]
-    InvalidArrayLengthNum(i64),
+    InvalidArrayLengthInt(i64),
     #[error("given template had to have args: {0}")]
     UnexpectedlyEmptyTemplate(String),
 }
@@ -93,11 +93,15 @@ impl Default for FieldMetadata {
     }
 }
 
+struct ItemContext<'a> {
+    field: &'a FlattenedSerializerField,
+    var_type: &'a str,
+    items: &'a [vartype::Item],
+    item_indices: &'a [vartype::ItemIndex],
+}
+
 #[inline]
-fn visit_ident(
-    ident: &str,
-    field: &FlattenedSerializerField,
-) -> Result<FieldMetadata, FieldMetadataError> {
+fn visit_ident(ident: &str, ctx: &ItemContext<'_>) -> Result<FieldMetadata, FieldMetadataError> {
     macro_rules! non_special {
         ($decoder:expr) => {
             Ok(FieldMetadata {
@@ -118,12 +122,12 @@ fn visit_ident(
 
     match ident {
         // primitives
-        "int8" => non_special!(FieldDecoder::new_i64(field)),
-        "int16" => non_special!(FieldDecoder::new_i64(field)),
-        "int32" => non_special!(FieldDecoder::new_i64(field)),
-        "int64" => non_special!(FieldDecoder::new_i64(field)),
+        "int8" => non_special!(FieldDecoder::new_i64(ctx.field)),
+        "int16" => non_special!(FieldDecoder::new_i64(ctx.field)),
+        "int32" => non_special!(FieldDecoder::new_i64(ctx.field)),
+        "int64" => non_special!(FieldDecoder::new_i64(ctx.field)),
         "bool" => non_special!(FieldDecoder::new_bool()),
-        "float32" => non_special!(FieldDecoder::new_f32(field)?),
+        "float32" => non_special!(FieldDecoder::new_f32(ctx.field)?),
 
         // pointers (?)
         // https://github.com/SteamDatabase/GameTracking-Deadlock/blob/master/game/core/tools/demoinfo2/demoinfo2.txt#L130
@@ -145,24 +149,24 @@ fn visit_ident(
         "CUtlSymbolLarge" => non_special!(FieldDecoder::new_string()),
         "CUtlString" => non_special!(FieldDecoder::new_string()),
         // public/mathlib/vector.h
-        "QAngle" => non_special!(FieldDecoder::new_qangle(field)),
+        "QAngle" => non_special!(FieldDecoder::new_qangle(ctx.field)),
         // NOTE: not all quantized floats are actually quantized (if bit_count is 0 or 32 it's
         // not!) F32Decoder will determine which kind of f32 decoder to use.
-        "CNetworkedQuantizedFloat" => non_special!(FieldDecoder::new_f32(field)?),
-        "GameTime_t" => non_special!(FieldDecoder::new_f32(field)?),
+        "CNetworkedQuantizedFloat" => non_special!(FieldDecoder::new_f32(ctx.field)?),
+        "GameTime_t" => non_special!(FieldDecoder::new_f32(ctx.field)?),
         // public/mathlib/vector.h
-        "Vector" => non_special!(FieldDecoder::new_vector3(field)?),
+        "Vector" => non_special!(FieldDecoder::new_vector3(ctx.field)?),
         // QUOTE:
         // > this is a hack for now since VectorWS curently derives or shares the same
         // > memory layout as Vector.  Once we build a more shippable version of VectorWS
         // > we will need to add in some code to know how to convert old replay Vector to
         // > VectorWS etc.  ywb 8/15/2025
         // - https://github.com/SteamDatabase/GameTracking-Deadlock/blob/429d362a65725f0f068606a33efae46ddb3b315a/game/core/pak01_dir/scripts/replay_compatability_settings.txt#L36
-        "VectorWS" => non_special!(FieldDecoder::new_vector3(field)?),
+        "VectorWS" => non_special!(FieldDecoder::new_vector3(ctx.field)?),
         // public/mathlib/vector2d.h
-        "Vector2D" => non_special!(FieldDecoder::new_vector2(field)?),
+        "Vector2D" => non_special!(FieldDecoder::new_vector2(ctx.field)?),
         // public/mathlib/vector4d.h
-        "Vector4D" => non_special!(FieldDecoder::new_vector4(field)?),
+        "Vector4D" => non_special!(FieldDecoder::new_vector4(ctx.field)?),
 
         // exceptional specials xd
         "m_SpeechBubbles" => Ok(FieldMetadata {
@@ -178,25 +182,25 @@ fn visit_ident(
         "CUtlBinaryBlock" => non_special!(FieldDecoder::new_binary_block()),
 
         // default
-        _ => non_special!(FieldDecoder::new_u64(field)),
+        _ => non_special!(FieldDecoder::new_u64(ctx.field)),
     }
 }
 
 #[inline]
 fn visit_template(
-    expr: Expr,
-    args: &[Expr],
-    field: &FlattenedSerializerField,
+    base_i: vartype::ItemIndex,
+    args_ir: vartype::ItemRange,
+    ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let Expr::Ident(ident) = expr else {
-        unreachable!();
-    };
+    let base = ctx.items[vartype::big_item_index(base_i)];
+    std::debug_assert_matches!(base.kind, vartype::ItemKind::Path(..));
+    let path = &ctx.var_type[base.span.to_index_range()];
 
     if matches!(
-        ident,
+        path,
         "CNetworkUtlVectorBase" | "CUtlVectorEmbeddedNetworkVar" | "CUtlVector"
     ) {
-        if field.field_serializer_name.is_some() {
+        if ctx.field.field_serializer_name.is_some() {
             return Ok(FieldMetadata {
                 special_descriptor: Some(FieldSpecialDescriptor::DynamicSerializerArray),
                 decoder: FieldDecoder::new_u64_varint(),
@@ -208,13 +212,12 @@ fn visit_template(
         //   we don't seem to care about rest args but first.
         //
         //   see see https://github.com/blukai/haste/issues/15.
-        let [arg, ..] = args else {
+        let [arg, ..] = ctx.item_indices[args_ir.to_index_range()] else {
             return Err(FieldMetadataError::UnexpectedlyEmptyTemplate(
-                ident.to_string(),
+                path.to_string(),
             ));
         };
-
-        return visit_any(arg.clone(), field).map(|field_metadata| FieldMetadata {
+        return visit_any(arg, ctx).map(|field_metadata| FieldMetadata {
             special_descriptor: Some(FieldSpecialDescriptor::DynamicArray {
                 decoder: field_metadata.decoder,
             }),
@@ -222,17 +225,21 @@ fn visit_template(
         });
     }
 
-    visit_ident(ident, field)
+    visit_ident(path, ctx)
 }
 
 #[inline]
 fn visit_array(
-    expr: Expr,
-    len: Expr,
-    field: &FlattenedSerializerField,
+    base_i: vartype::ItemIndex,
+    len_i: vartype::ItemIndex,
+    ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    if let Expr::Ident(ident) = expr {
-        if ident == "char" {
+    let base = ctx.items[vartype::big_item_index(base_i)];
+    let len = ctx.items[vartype::big_item_index(len_i)];
+
+    if let vartype::ItemKind::Path(_) = base.kind {
+        let path = &ctx.var_type[base.span.to_index_range()];
+        if path == "char" {
             return Ok(FieldMetadata {
                 special_descriptor: None,
                 decoder: FieldDecoder::new_string(),
@@ -240,24 +247,25 @@ fn visit_array(
         }
     }
 
-    let length = match len {
-        Expr::Ident(ident) => match ident {
-            // NOTE: it seems like this was changed from array to vec, see
-            // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
-            // TODO: test ability draft game
-            "MAX_ABILITY_DRAFT_ABILITIES" => Ok(48),
-            "DOTA_ABILITY_DRAFT_HEROES_PER_GAME" => Ok(10),
-            _ => Err(FieldMetadataError::UnknownArrayLengthIdent(
-                ident.to_owned(),
-            )),
-        },
-        Expr::Lit(Lit::Num(num)) => {
-            usize::try_from(num).map_err(|_| FieldMetadataError::InvalidArrayLengthNum(num))
+    let length = match len.kind {
+        vartype::ItemKind::Path(_) => {
+            let path = &ctx.var_type[len.span.to_index_range()];
+            match path {
+                // NOTE: it seems like this was changed from array to vec, see
+                // https://github.com/SteamDatabase/GameTracking-CS2/blob/6b3bf6ad44266e3ee4440a0b9b2fee1268812840/game/core/tools/demoinfo2/demoinfo2.txt#L160
+                // TODO: test ability draft game
+                "MAX_ABILITY_DRAFT_ABILITIES" => Ok(48),
+                "DOTA_ABILITY_DRAFT_HEROES_PER_GAME" => Ok(10),
+                _ => Err(FieldMetadataError::UnknownArrayLengthIdent(path.to_owned())),
+            }
+        }
+        vartype::ItemKind::LitInt(int) => {
+            usize::try_from(int).map_err(|_| FieldMetadataError::InvalidArrayLengthInt(int))
         }
         _ => unreachable!(),
     }?;
 
-    visit_any(expr, field).map(|field_metadata| FieldMetadata {
+    visit_any(base_i, ctx).map(|field_metadata| FieldMetadata {
         special_descriptor: Some(FieldSpecialDescriptor::FixedArray { length }),
         decoder: field_metadata.decoder,
     })
@@ -273,36 +281,43 @@ fn visit_pointer() -> Result<FieldMetadata, FieldMetadataError> {
 
 #[inline]
 fn visit_path(
-    segments: &[Expr<'_>],
-    field: &FlattenedSerializerField,
+    item_i: vartype::ItemIndex,
+    ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    match segments {
-        _ => Ok(FieldMetadata {
-            special_descriptor: None,
-            decoder: FieldDecoder::new_u64(field),
-        }),
-    }
+    let item = ctx.items[vartype::big_item_index(item_i)];
+    std::debug_assert_matches!(item.kind, vartype::ItemKind::Path(..));
+    let path = &ctx.var_type[item.span.to_index_range()];
+    visit_ident(path, ctx)
 }
 
 #[inline]
 fn visit_any(
-    expr: Expr,
-    field: &FlattenedSerializerField,
+    item_i: vartype::ItemIndex,
+    ctx: &ItemContext<'_>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    match expr {
-        Expr::Ident(ident) => visit_ident(ident, field),
-        Expr::Lit(_) => unreachable!(),
-        Expr::Template { expr, args } => visit_template(*expr, &*args, field),
-        Expr::Array { expr, len } => visit_array(*expr, *len, field),
-        Expr::Pointer(_) => visit_pointer(),
-        Expr::Path(segments) => visit_path(&segments, field),
+    let item = ctx.items[vartype::big_item_index(item_i)];
+    match item.kind {
+        vartype::ItemKind::Ident => unreachable!(),
+        vartype::ItemKind::LitInt(_) => unreachable!(),
+        vartype::ItemKind::Template { base, args } => visit_template(base, args, ctx),
+        vartype::ItemKind::Array { base, len } => visit_array(base, len, ctx),
+        vartype::ItemKind::Pointer(_) => visit_pointer(),
+        vartype::ItemKind::Path(_) => visit_path(item_i, ctx),
     }
 }
 
 pub(crate) fn get_field_metadata(
     field: &FlattenedSerializerField,
-    var_type: &String,
+    var_type: &str,
+    items: &mut Vec<vartype::Item>,
+    item_indices: &mut Vec<vartype::ItemIndex>,
 ) -> Result<FieldMetadata, FieldMetadataError> {
-    let expr = vartype::parse(var_type.as_str())?;
-    visit_any(expr, field)
+    let item = vartype::parse(var_type, items, item_indices)?;
+    let ctx = ItemContext {
+        field,
+        var_type,
+        items,
+        item_indices,
+    };
+    visit_any(item, &ctx)
 }

@@ -15,6 +15,7 @@ use valveprotos::prost::{self, Message};
 use crate::fieldmetadata::{
     FieldMetadata, FieldMetadataError, FieldSpecialDescriptor, get_field_metadata,
 };
+use crate::vartype;
 
 // NOTE: max known count of send node parts is 3.
 //   you can re-calculate it with tools/uniquetypes/src/main.rs.
@@ -96,7 +97,12 @@ impl FlattenedSerializerField {
     fn new(
         msg: &CsvcMsgFlattenedSerializer,
         field: &ProtoFlattenedSerializerFieldT,
+        items: &mut Vec<vartype::Item>,
+        item_indices: &mut Vec<vartype::ItemIndex>,
     ) -> Result<Self, FieldMetadataError> {
+        debug_assert!(items.is_empty());
+        debug_assert!(item_indices.is_empty());
+
         // SAFETY: some symbols are cricual, if they don't exist - fail early
         // and loudly.
         //
@@ -169,7 +175,7 @@ impl FlattenedSerializerField {
             field_serializer: None,
             metadata: Default::default(),
         };
-        ret.metadata = get_field_metadata(&ret, var_type)?;
+        ret.metadata = get_field_metadata(&ret, var_type, items, item_indices)?;
         Ok(ret)
     }
 
@@ -289,6 +295,10 @@ impl FlattenedSerializerContainer {
                 BuildHasherDefault::default(),
             );
 
+        // NOTE: alloc some vartype items once and reuse allocated vecs.
+        let mut vartype_items = Vec::with_capacity(32);
+        let mut vartype_item_indices = Vec::with_capacity(32);
+
         for serializer in msg.serializers.iter() {
             let mut flattened_serializer = FlattenedSerializer::new(&msg, serializer);
 
@@ -298,8 +308,14 @@ impl FlattenedSerializerContainer {
                     continue;
                 }
 
-                let mut field =
-                    FlattenedSerializerField::new(&msg, &msg.fields[*field_index as usize])?;
+                let mut field = FlattenedSerializerField::new(
+                    &msg,
+                    &msg.fields[*field_index as usize],
+                    &mut vartype_items,
+                    &mut vartype_item_indices,
+                )?;
+                vartype_items.clear();
+                vartype_item_indices.clear();
 
                 field.field_serializer = match field.metadata.special_descriptor {
                     Some(FieldSpecialDescriptor::FixedArray { length }) => {

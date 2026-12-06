@@ -3,8 +3,5 @@ name = "haste_vartype"
 version = "0.0.0"
 edition.workspace = true
 
-[dependencies]
-thiserror.workspace = true
-
 [dev-dependencies]
 expect-test.workspace = true

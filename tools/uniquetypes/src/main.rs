@@ -57,10 +57,17 @@ fn main() -> Result<()> {
             let var_type = resolve_sym(&flattened_serializer, field.var_type_sym.as_ref())
                 .context("could not resolve var type sym")?;
 
-            for token in Tokenizer::new(&var_type) {
-                let token = token?;
-                if let TokenKind::Ident(ident) = token.kind {
-                    var_type_idents.insert(ident.to_string());
+            let mut tokenizer = Tokenizer::new(&var_type);
+            loop {
+                let token = tokenizer.next_token();
+                match token.kind {
+                    TokenKind::Eof => break,
+                    TokenKind::Error(err) => return Err(err).context("bad token"),
+                    TokenKind::Ident => {
+                        let ident = &var_type[token.span.to_index_range()];
+                        var_type_idents.insert(ident.to_string());
+                    }
+                    _ => {}
                 }
             }
 
